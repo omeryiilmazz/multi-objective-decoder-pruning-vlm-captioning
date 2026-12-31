@@ -35,6 +35,15 @@ class DataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "archived"):
             split_ids(self.val, self.test)
 
+    def test_primary_frame(self):
+        from prepare import read_image
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "pair.jpg"
+            Image.new("RGB", (20, 30), "red").save(
+                path, format="MPO", save_all=True, append_images=[Image.new("RGB", (5, 5), "green")])
+            self.assertEqual(read_image(path).size, (20, 30))
+
     def test_cache(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as d:
