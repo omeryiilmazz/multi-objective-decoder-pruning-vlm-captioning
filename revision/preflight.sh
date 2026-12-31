@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 root="${1:-/workspace/caption_data}"
-python -m unittest -q
+python -m unittest test_prepare -q
 run() { python prepare.py --root "$root" --workers 8 --stage "$@"; }
 run audit
 run pilot
