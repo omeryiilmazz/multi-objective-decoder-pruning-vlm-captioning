@@ -13,7 +13,7 @@ python prepare.py --root /workspace/caption_data --stage audit
 python prepare.py --root /workspace/caption_data --stage pilot
 ```
 
-Inspect split_ids.json and manifests/pilot.json before proceeding. A missing manifest indicates an incomplete stage. Rerun the same command to retry. Use one writer at a time. Keep prior outputs separate when changing the protocol. Files are cached per image, with full JPEG decoding before reuse. A SHA-256 record supports later verification. The first successful download establishes the local hash, not an independent guarantee of provenance.
+Inspect split_ids.json and manifests/pilot.json before proceeding. A missing manifest indicates an incomplete stage. Rerun the same command to retry. Use one writer at a time. Keep prior outputs separate when changing the protocol. Files are cached per image, with full primary-frame decoding (JPEG or MPO) before reuse. A SHA-256 record supports later verification. The first successful download establishes the local hash, not an independent guarantee of provenance.
 
 ## Evaluation protocol
 
@@ -74,3 +74,9 @@ Random search samples uniformly from feasible bit strings by rejection. This is 
 The representative masks are nearest ranks on distinct positive compression levels at 25%, 50%, and 75% of the attained range of ranks. This covers the interior without hand-selecting outliers. A tied rank uses the lower available rank. Equal objectives use lexicographic mask order. If fewer than three levels exist, report available levels without inventing labels.
 
 Use a dedicated process and output folder per run. Pass the resolved generation settings, exact model revision, scoring recipe, complete proxy manifest hash and code revision in context. Restart with identical settings to replay cached proposals without re-running inference. Use a fresh folder to independently re-score archived masks. Do not treat a cache hit as replication. Wall time in each row measures the callback only. Account for total resource use separately.
+
+## Source formats and operator diagnostics
+
+Use prepare.read_image for inference. It explicitly decodes frame zero in RGB while leaving the raw file untouched. Some Open Images JPEGs use a multi-picture container. Check the primary image dimensions against the official NoCaps record. Never count secondary frames as separate inputs.
+
+Run `python operator_check.py` to measure crossover and mutation separately before depth repair. This probe uses the pinned revision environment and synthetic complementary parents. It cannot recover the environment behind a historical score.
