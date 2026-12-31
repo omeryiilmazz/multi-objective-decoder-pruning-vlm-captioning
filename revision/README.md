@@ -1,6 +1,6 @@
-# Captioning data preparation • revision 0.1
+# Decoder pruning experiments • development branch
 
-This CPU-only package prepares the data for controlled decoder-pruning experiments. It contains no model code, credentials, raw images or previously generated captions. No personal Drive mount is needed. Use Python 3.12 and a persistent data directory. On a new machine, point --root at the same mounted directory to reuse verified files.
+The data preparation stage is CPU-only. The pilot and proxy search have separate model dependencies. Use Python 3.12 with persistent storage for weights and datasets. Never commit downloaded files, credentials or experiment outputs.
 
 ## Start here
 
@@ -8,7 +8,7 @@ From the revision directory in the repository, run the following commands in a t
 
 ```bash
 python -m pip install -r requirements.txt
-python -m unittest -v
+python -m unittest test_prepare -v
 python prepare.py --root /workspace/caption_data --stage audit
 python prepare.py --root /workspace/caption_data --stage pilot
 ```
@@ -65,7 +65,7 @@ A proposed initial design uses optimizer seeds 42, 43 and 44 on the same primary
 
 ## Search core
 
-Install requirements-search.txt in an isolated Python 3.12 environment. Run `python -m unittest -v`. The search core expects a caller-supplied deterministic scoring function. Its fixtures test logic only. They are not model results. Preflight has no pymoo dependency.
+Install requirements-search.txt in an isolated Python 3.12 environment. Run `python -m unittest test_search -v`. The search core expects a caller-supplied deterministic scoring function. Its fixtures test logic only. They are not model results. Preflight has no pymoo dependency.
 
 The binary representation avoids continuously valued offspring. Two-point crossover (pair probability 0.9) exchanges contiguous segments of the ordered decoder. Every offspring is eligible for independent 0.02 per-bit flips before feasibility repair. Uniformly restore enough removed blocks to satisfy the half-depth limit. Pymoo performs repair before duplicate filtering. The evaluator receives the retained mask as an immutable tuple. Each unique mask consumes one evaluation. The archive stores raw positive objectives, while pymoo minimizes their negatives. The attained set is computed from the complete archive even for a truncated last generation.
 
@@ -80,3 +80,44 @@ Use a dedicated process and output folder per run. Pass the resolved generation 
 Use prepare.read_image for inference. It explicitly decodes frame zero in RGB while leaving the raw file untouched. Some Open Images JPEGs use a multi-picture container. Check the primary image dimensions against the official NoCaps record. Never count secondary frames as separate inputs.
 
 Run `python operator_check.py` to measure crossover and mutation separately before depth repair. This probe uses the pinned revision environment and synthetic complementary parents. It cannot recover the environment behind a historical score.
+
+## From a CPU preflight to a GPU pilot
+
+Use an isolated environment. The pilot requires Java for PTB tokenization tests. Install a CUDA-compatible PyTorch 2.6.0 and torchvision 0.21.0 pair on the GPU host. The CPU build is suitable for offline tests. Run from the revision directory.
+
+```bash
+export HF_HOME=/workspace/hf-cache
+python -m pip install -r requirements-pilot.txt
+python -m pip check
+python -m unittest -v
+python check_access.py
+```
+
+A metadata check is not proof of a complete weight download. For PaliGemma, request access to google/paligemma-3b-ft-cococap-448 on Hugging Face if required. Use the approved account with interactive `hf auth login` in the same environment. Do not paste secrets into the repository or shell commands. Keep HF_HOME private. Florence-2 uses custom code from the pinned Microsoft checkpoint. Review it before execution.
+
+Run one model at a time. Start with Florence-2. The other names are blip2, instructblip and paligemma. Results are saved under /workspace/pilot-results. To reduce batch size, set BATCH_SIZE=1 and repeat the complete pilot for that checkpoint. This script does not stop a rented GPU.
+
+```bash
+bash gpu_pilot.sh florence2
+```
+
+The pilot uses the unmodified model, all blocks retained, a historical LOW mask for a structural check, and the restored model. After one warm-up batch, it records all 32 pilot examples in each condition. Baseline, all-retained and restored outputs must match exactly. The pruned condition must remove parameters. It need not change the decoded text for every image. A shorter run via pilot.py --limit 1 cannot authorize a proxy search.
+
+Greedy decoding avoids sampling noise and beam overhead. A provisional 32-token ceiling limits cost for short descriptions. Inspect truncation and empty-caption rates before freezing this setting. Use identical settings for every mask and its baseline. Model-specific inputs are empty text for BLIP-2, a fixed caption instruction for InstructBLIP, the CAPTION task for Florence-2 and the English caption prefix for PaliGemma. The underlying generation defaults are copied and explicitly overridden to prevent beam count drift.
+
+The T5 relative position table is shared across the decoder. If the first block is removed, its table is attached to the first retained block and counted as retained. Cache indices follow the new order. The decoder denominator is the registered decoder module including its embeddings. Whole-model counts deduplicate tied parameters. Removed blocks are held in memory for restoration, so pilot peak allocation measures search overhead. Deployment memory requires separate runs with compact models and no restoration references.
+
+## Cost gate and proxy execution
+
+Use estimate.py with the actual hourly rate and number of unique masks across runs for this checkpoint. The result scales the slowest pilot condition to 200 images per mask. Add scoring, model setup, storage, final evaluation, idle time and a reserve separately. This estimate does not enforce a spending cap.
+
+After approving a budget, prepare the proxy stage and pass run_search.py a matching pilot directory, model, batch, data root, method, seed, budget and a new output directory. Example arguments for a single search are shown below. The number 150 is illustrative and must be replaced with the agreed budget. This is a separate manual step.
+
+```bash
+python prepare.py --root /workspace/caption_data --stage proxy
+python run_search.py --model florence2 --pilot /workspace/pilot-results/florence2 \
+  --batch 2 --method nsga2 --group proxy --seed 42 --budget 150 \
+  --out /workspace/experiments/florence2/proxy/nsga2/42
+```
+
+Use separate folders per method, model, proxy and seed. The sensitivity budget for n blocks is n + floor(n/2) - 1. The proxy scorer uses raw CIDEr from pycocoevalcap 1.2 with PTB tokenization and all references per image. Keep test and confirmation data outside optimization. The pilot is a correctness and resource check, not evidence of final caption quality.
