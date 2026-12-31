@@ -5,7 +5,7 @@ from pathlib import Path
 import json
 
 import PIL
-from prepare import SOURCE_HASHES, check, digest, image_check, parse, save, split_ids
+from prepare import SOURCE_HASHES, check, digest, read_image, parse, save, split_ids
 
 
 def verify(root, full=False):
@@ -16,6 +16,8 @@ def verify(root, full=False):
         refs[key] = parse(path, key == "nocaps")
     ids = split_ids(refs["val"], refs["test"])
     ids["nocaps"] = sorted(refs["nocaps"])
+    dimensions = {int(item["id"]): (item["width"], item["height"])
+                  for item in json.loads((root / "sources/nocaps.json").read_bytes())["images"]}
     hashes = {}
     summary = {}
     for group, wanted in ids.items():
@@ -35,7 +37,10 @@ def verify(root, full=False):
             check(all(row[k] == v for k, v in expected.items()), "Reference mismatch")
             path = root / "images" / group / expected["file_name"]
             check(str(path.relative_to(root)) == row["path"], "Unexpected path")
-            image_check(path)
+            image = read_image(path)
+            if key == "nocaps":
+                check(image.size == dimensions[row["id"]], f"Dimension mismatch: {path}")
+            image.close()
             h = digest(path)
             check(h == row["sha256"], "Image bytes changed")
             check(h not in hashes, f"Repeated image bytes: {path} and {hashes.get(h)}")
