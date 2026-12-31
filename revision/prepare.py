@@ -116,11 +116,18 @@ def urls(name, nc):
             "https://images.cocodataset.org/val2014/" + name]
 
 
-def image_check(path):
+def read_image(path):
+    """Decode the primary frame, including JPEG-compatible multi-picture files."""
     from PIL import Image
     with Image.open(path) as im:
-        check(im.format == "JPEG", "Invalid image format")
+        check(im.format in ("JPEG", "MPO"), f"Invalid image format: {im.format}")
+        im.seek(0)
         im.load()
+        return im.convert("RGB")
+
+
+def image_check(path):
+    read_image(path)
 
 
 def main():
