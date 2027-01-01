@@ -34,12 +34,33 @@ OPTIONS = dict(num_beams=1, do_sample=False, max_new_tokens=32, min_new_tokens=0
                repetition_penalty=1.0, no_repeat_ngram_size=0, length_penalty=1.0)
 
 
+def florence_snapshot(spec):
+    """Resolve the pinned processor, custom code and weights before AutoConfig."""
+    import json
+    from pathlib import Path
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.constants import HF_HOME
+
+    folder = Path(HF_HOME) / ("florence_" + spec.revision)
+    snapshot_download(repo_id=spec.repo, revision=spec.revision, local_dir=str(folder),
+                      allow_patterns=["*.json", "*.py", "*.txt", "*.model", "*.safetensors"],
+                      max_workers=2)
+    config = json.loads((folder / "config.json").read_text())
+    if "AutoConfig" not in config.get("auto_map", {}):
+        raise ValueError("Florence snapshot lacks the custom AutoConfig mapping")
+    if not any(folder.glob("*.safetensors")):
+        raise FileNotFoundError("Missing Florence safetensors weights")
+    return str(folder)
+
+
 def load(name, device, dtype, local=None):
     from transformers import (AutoProcessor, AutoModelForCausalLM, Blip2ForConditionalGeneration,
                               InstructBlipForConditionalGeneration, PaliGemmaForConditionalGeneration)
     spec = MODELS[name]
     cls = dict(blip2=Blip2ForConditionalGeneration, instructblip=InstructBlipForConditionalGeneration,
                florence2=AutoModelForCausalLM, paligemma=PaliGemmaForConditionalGeneration)[name]
+    if name == "florence2" and local is None:
+        local = florence_snapshot(spec)
     opts = dict(local_files_only=True) if local else dict(revision=spec.revision)
     if name == "florence2":
         opts["trust_remote_code"] = True
