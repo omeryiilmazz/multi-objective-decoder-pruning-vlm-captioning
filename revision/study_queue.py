@@ -67,6 +67,30 @@ def status():
     print("Completed jobs",done,"/ 56 | saved evaluations",total,"/ 14650")
 
 
+def pilot_issues(model, passed, manifest_sha):
+    info = passed["settings"]
+    expected_beams = 3 if model=="florence2" else 1
+    issues = []
+    for key,want,got in [
+        ("images",32,passed.get("images")),("settings.images",32,info.get("images")),
+        ("batch",16,info.get("batch")),("beams",expected_beams,info["generation"].get("num_beams")),
+        ("depth",DEPTH[model],info["checkpoint"].get("depth")),
+        ("manifest",manifest_sha,passed.get("pilot_manifest"))]:
+        if want!=got:
+            issues.append(f"{key}: expected {want}, got {got}")
+    # Model-level dtype can describe a retained FP32 component. The worker
+    # rechecks exact pilot settings and counts real decoder weight dtypes.
+    allowed = {"torch.float16"}
+    if model in ("blip2","instructblip"):
+        allowed.add("torch.float32")
+    if info.get("dtype") not in allowed or not str(info.get("device")).startswith("cuda"):
+        issues.append("incompatible dtype or device")
+    for f in ("adapters.py","pilot.py","prepare.py"):
+        if sha(BASE/f)!=info["source_hashes"].get(f):
+            issues.append("source hash mismatch: "+f)
+    return issues
+
+
 def preflight():
     full = read(ROOT/"full.json")
     require(full["mode"]=="full" and full["unique_images"]==11432,"Repeat full data verification")
@@ -75,18 +99,23 @@ def preflight():
         manifests[group] = sha(ROOT/"manifests"/(group+".json"))
         require(manifests[group]==full["groups"][group]["manifest_sha256"],"Changed manifest: "+group)
     pilots = {}
+    errors = []
     for model in DEPTH:
         valid = []
-        for f in sorted(PILOTS.glob(model+"-batch-*/16/passed.json")):
+        files = sorted(PILOTS.glob(model+"-batch-*/16/passed.json"))
+        for f in files:
             passed = read(f)
             info = passed["settings"]
-            if (passed["images"]==32 and info["batch"]==16 and info["dtype"]=="torch.float16"
-                and info["generation"]["num_beams"]==(3 if model=="florence2" else 1)
-                and passed["pilot_manifest"]==manifests["pilot"]
-                and all(sha(BASE/k)==v for k,v in info["source_hashes"].items())):
+            issues = pilot_issues(model, passed, manifests["pilot"])
+            state = ", ".join(issues) if issues else "metadata OK"
+            print(f"PILOT {model} {f.parent.parent.name} dtype={info.get('dtype')} | {state}",flush=True)
+            if not issues:
                 valid.append(f)
-        require(len(valid)==1, f"Expected one matching batch-16 pilot for {model}, found {len(valid)}")
-        pilots[model] = str(valid[0].parent)
+        if len(valid)!=1:
+            errors.append(f"{model}: {len(valid)} matches in {len(files)} files under {PILOTS}")
+        else:
+            pilots[model] = str(valid[0].parent)
+    require(not errors,"Pilot selection failed: "+" / ".join(errors))
     code = {f:sha(BASE/f) for f in ("adapters.py","pilot.py","prepare.py","run_search.py",
                                      "search.py","depth_sampling.py","hv_progress.py")}
     return dict(pilots=pilots,manifests=manifests,code=code,jobs=[list(j) for j in jobs()])

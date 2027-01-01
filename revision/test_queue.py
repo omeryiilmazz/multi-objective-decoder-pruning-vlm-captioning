@@ -57,3 +57,24 @@ class QueueTests(unittest.TestCase):
             q.save(path,doc)
             with self.assertRaises(ValueError):
                 q.verify_saved(root,job,m)
+
+class PilotChecks(unittest.TestCase):
+    def fixture(self):
+        return dict(images=32, pilot_manifest="ok", settings=dict(
+            batch=16, images=32, generation=dict(num_beams=1),checkpoint=dict(depth=32),
+            dtype="torch.float16",device="cuda:0",source_hashes={
+                f:q.sha(q.BASE/f) for f in ("adapters.py","pilot.py","prepare.py")}))
+
+    def test_report(self):
+        data=self.fixture()
+        self.assertEqual(q.pilot_issues("blip2",data,"ok"),[])
+        data["settings"]["dtype"]="torch.float32"
+        self.assertEqual(q.pilot_issues("blip2",data,"ok"),[])
+        data["settings"]["source_hashes"]["pilot.py"]="bad"
+        data["settings"]["batch"]=2
+        self.assertEqual(len(q.pilot_issues("blip2",data,"other")),3)
+
+    def test_incompatible(self):
+        data=self.fixture()
+        data["settings"]["dtype"]="torch.bfloat16"
+        self.assertTrue(q.pilot_issues("blip2",data,"ok"))

@@ -36,8 +36,21 @@ def run(model, processor, name, root, output, pilot_path, batch, group, method, 
     for stage in ("keep_all", "restored"):
         check(json.loads((pilot_path/(stage+".json")).read_text())["records"] ==
               json.loads((pilot_path/"baseline.json").read_text())["records"], "Pilot identity mismatch")
-    refs = tokenize({r["id"]:r["captions"] for r in rows})
     spec = MODELS[name]
+    decoder = getattr(model.get_submodule(spec.decoder), spec.blocks)
+    counts = {}
+    unexpected = []
+    for param_name, param in decoder.named_parameters():
+        key = str(param.dtype)
+        counts[key] = counts.get(key, 0) + param.numel()
+        if param.dtype != torch.float16 and not (
+                name=="instructblip" and param.dtype==torch.float32 and ".wo." in param_name):
+            unexpected.append(param_name)
+    print("PRECISION requested=torch.float16 model=", info["dtype"], "decoder counts=",counts,flush=True)
+    check(not unexpected and counts.get("torch.float16",0)>0,
+          f"Unexpected decoder precision, inspect before search: {unexpected[:4]}")
+    info["decoder_parameter_dtypes"] = counts
+    refs = tokenize({r["id"]:r["captions"] for r in rows})
     def evaluate(mask):
         bits = "".join("1" if b else "0" for b in mask)
         with masked(model, name, mask) as sizes:
