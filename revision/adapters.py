@@ -149,8 +149,13 @@ def generate(model, processor, name, images):
     if name == "paligemma":
         ids = ids[:, inputs["input_ids"].shape[1]:]
     ids = ids.detach().cpu()
-    captions = processor.batch_decode(ids, skip_special_tokens=name != "florence2")
-    if name == "florence2":
-        captions = [processor.post_process_generation(c, task=spec.prompt, image_size=img.size)[spec.prompt]
-                    for c, img in zip(captions, images, strict=True)]
-    return [(tokens, text.strip()) for tokens, text in zip(ids.tolist(), captions, strict=True)]
+    if name != "florence2":
+        captions = processor.batch_decode(ids, skip_special_tokens=True)
+        return [(tokens, text.strip()) for tokens, text in zip(ids.tolist(), captions, strict=True)]
+    return decode_captions(processor, ids.tolist())
+
+
+def decode_captions(processor, sequences):
+    """Plain captioning only. Preserve raw token IDs for identity checks."""
+    texts = processor.batch_decode(sequences, skip_special_tokens=True)
+    return [(tokens, text.strip()) for tokens, text in zip(sequences, texts, strict=True)]
