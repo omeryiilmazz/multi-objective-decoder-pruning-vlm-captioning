@@ -31,7 +31,7 @@ def run(model, processor, name, root, output, pilot_path, batch, group, method, 
     rows = manifest(root, group)
     info = metadata(model, processor, name, batch)
     passed = json.loads((pilot_path / "passed.json").read_text())
-    check(passed["images"] == 32 and passed["settings"] == json.loads(json.dumps(info))
+    check(passed["images"] == 32 and passed["settings"] == json.loads(json.dumps(dict(info, images=32)))
           and passed["pilot_manifest"] == digest(root/"manifests/pilot.json"), "Repeat the matching pilot")
     for stage in ("keep_all", "restored"):
         check(json.loads((pilot_path/(stage+".json")).read_text())["records"] ==

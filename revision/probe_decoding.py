@@ -5,7 +5,8 @@ from uuid import uuid4
 import json
 import re
 import torch
-from adapters import MODELS, OPTIONS, load, masked
+import adapters
+from adapters import MODELS, load, masked
 from pilot import manifest, metadata, run_batches
 from prepare import check, digest, save
 
@@ -34,10 +35,10 @@ def main():
     model, processor = load(NAME, "cuda", torch.float16)
     print("Token zero:", processor.tokenizer.convert_ids_to_tokens(0))
     low = tuple(i not in spec.low for i in range(spec.depth))
-    initial = OPTIONS.copy()
+    initial = adapters.FLORENCE_BEAMS
     try:
         for label, batch, beams in [("greedy",2,1), ("single",1,1), ("beam3",2,3)]:
-            OPTIONS.update(num_beams=beams)
+            adapters.FLORENCE_BEAMS = beams
             save(out / label / "settings.json", metadata(model, processor, NAME, batch))
             run_batches(model, processor, NAME, ROOT, rows[:batch], batch)
             for stage in ("baseline", "low"):
@@ -55,8 +56,7 @@ def main():
                 for r in fixed[:2]:
                     print(r["image_id"], repr(r["caption"]))
     finally:
-        OPTIONS.clear()
-        OPTIONS.update(initial)
+        adapters.FLORENCE_BEAMS = initial
 
 
 if __name__ == "__main__":

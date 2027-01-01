@@ -66,6 +66,8 @@ def probe(dtype, rows, out):
 
 
 if __name__ == "__main__":
+    import adapters
+    adapters.FLORENCE_BEAMS = 1  # Reproduce the original greedy diagnostic.
     pilot = manifest(ROOT, "pilot")
     passed = json.loads((OLD / "passed.json").read_text())
     check(passed["pilot_manifest"] == digest(ROOT / "manifests/pilot.json"), "Different pilot")

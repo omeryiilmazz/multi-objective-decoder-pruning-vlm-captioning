@@ -28,7 +28,8 @@ MODELS = {
                       18, "language_model.model", "layers", "caption en", (3, 8)),
 }
 
-# Pilot protocol: greedy generation for short captions, no sampling.
+# Fixed within each model across baseline, search and evaluation.
+FLORENCE_BEAMS = 3
 OPTIONS = dict(num_beams=1, do_sample=False, max_new_tokens=32, min_new_tokens=0,
                num_return_sequences=1, early_stopping=False, use_cache=True,
                repetition_penalty=1.0, no_repeat_ngram_size=0, length_penalty=1.0)
@@ -126,10 +127,14 @@ def masked(model, name, mask):
                 delattr(obj, attr)
 
 
+def generation_options(name):
+    return dict(OPTIONS, num_beams=FLORENCE_BEAMS if name == "florence2" else 1)
+
+
 def config(model, name):
     target = model if name == "paligemma" else model.language_model
     cfg = deepcopy(target.generation_config)
-    cfg.update(**OPTIONS)
+    cfg.update(**generation_options(name))
     return cfg
 
 
@@ -145,7 +150,7 @@ def generate(model, processor, name, images):
               for k, v in batch.items()}
     if name == "florence2":
         inputs = {k: inputs[k] for k in ("pixel_values", "input_ids")}
-    ids = model.generate(**inputs, generation_config=config(model, name), use_model_defaults=False, **OPTIONS)
+    ids = model.generate(**inputs, generation_config=config(model, name), use_model_defaults=False, **generation_options(name))
     if name == "paligemma":
         ids = ids[:, inputs["input_ids"].shape[1]:]
     ids = ids.detach().cpu()
