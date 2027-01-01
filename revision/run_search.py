@@ -27,7 +27,7 @@ def cider(references, predictions):
     return float(Cider().compute_score(references, tokenize(mapping))[0])
 
 
-def run(model, processor, name, root, output, pilot_path, batch, group, method, budget, seed):
+def run(model, processor, name, root, output, pilot_path, batch, group, method, budget, seed, balanced=False):
     rows = manifest(root, group)
     info = metadata(model, processor, name, batch)
     passed = json.loads((pilot_path / "passed.json").read_text())
@@ -49,7 +49,9 @@ def run(model, processor, name, root, output, pilot_path, batch, group, method, 
                    scorer="pycocoevalcap 1.2 PTB CIDEr raw, no scaling",
                    proxy_sha256=digest(root/"manifests"/(group+".json")),
                    code_version=[digest(Path(__file__).with_name(f)) for f in ("search.py","run_search.py")])
-    return search(evaluate, output, context=context, blocks=spec.depth, method=method, budget=budget, seed=seed)
+    if balanced:
+        context["code_version"].append(digest(Path(__file__).with_name("depth_sampling.py")))
+    return search(evaluate, output, context=context, blocks=spec.depth, method=method, budget=budget, seed=seed, balanced=balanced)
 
 
 if __name__ == "__main__":
@@ -63,11 +65,12 @@ if __name__ == "__main__":
     parser.add_argument("--method", choices=["random", "nsga2", "sensitivity"], required=True)
     parser.add_argument("--budget", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--balanced", action="store_true", help="Use matched depth-stratified starts")
     args = parser.parse_args()
     check(args.batch > 0 and torch.cuda.is_available(), "Requires a positive batch size and CUDA")
     check((args.pilot/"passed.json").is_file(), "Complete the pilot first")
     manifest(args.root, args.group)
     model, processor = load(args.model, "cuda", torch.float16)
     result = run(model, processor, args.model, args.root, args.out, args.pilot,
-                 args.batch, args.group, args.method, args.budget, args.seed)
+                 args.batch, args.group, args.method, args.budget, args.seed, args.balanced)
     print(result["unique"], "unique masks evaluated")

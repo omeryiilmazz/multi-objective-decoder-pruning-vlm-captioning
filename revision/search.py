@@ -1,4 +1,5 @@
 """Binary decoder-mask search. The caller supplies a deterministic evaluation function."""
+from depth_sampling import depth_masks
 import hashlib
 import json
 import math
@@ -35,6 +36,16 @@ class DepthRepair(Repair):
         return X
 
 
+class PositiveDepthRepair(DepthRepair):
+    """Reserve the all-retained mask for the external baseline."""
+    def _do(self, problem, X, **kwargs):
+        X = super()._do(problem, X, **kwargs)
+        for x in X:
+            if x.all():
+                x[np.random.randint(problem.n_var)] = False
+        return X
+
+
 def frontier(rows):
     """Maximize actual total-parameter reduction and proxy CIDEr."""
     def dominates(a, b):
@@ -63,7 +74,7 @@ def select(rows):
     return selected
 
 
-def search(evaluate, output, *, context, blocks, method, budget, seed, population=30):
+def search(evaluate, output, *, context, blocks, method, budget, seed, population=30, balanced=False):
     """Run serially. evaluate(tuple[bool]) returns (whole-model drop fraction, CIDEr).
 
     Context must identify the actual model, generation settings, references, scoring
@@ -78,10 +89,15 @@ def search(evaluate, output, *, context, blocks, method, budget, seed, populatio
         raise ValueError("Infeasible budget or depth")
     if method == "sensitivity" and budget != blocks + blocks//2 - 1:
         raise ValueError("Sensitivity requires every singleton and one combined mask per higher depth")
+    if balanced and (method == "sensitivity" or budget < population or population < blocks//2
+                     or budget >= sum(math.comb(blocks,i) for i in range(blocks//2+1))):
+        raise ValueError("Balanced mode needs a full population and a feasible positive-depth budget")
     folder = Path(output)
     folder.mkdir(parents=True, exist_ok=True)
     config = dict(context=context, blocks=blocks, seed=seed, budget=budget,
                   method=method, population=population, crossover=.9, bit_rate=.02)
+    if balanced:
+        config["sampling"] = "matched_depth_rounds_v1"
     identity = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     path = folder / "evaluations.json"
     old = json.loads(path.read_text()) if path.exists() else {"identity": identity, "rows": []}
@@ -127,11 +143,17 @@ def search(evaluate, output, *, context, blocks, method, budget, seed, populatio
         progress.append(dict(unique=len(rows), proposals=attempts,
                              front=[r["mask"] for r in frontier(list(rows.values()))]))
 
+    stream = depth_masks(blocks, seed) if balanced else None
     if method == "nsga2":
-        algo = NSGA2(pop_size=population, sampling=BinaryRandomSampling(),
+        sampling = BinaryRandomSampling()
+        repair = DepthRepair()
+        if balanced:
+            sampling = np.asarray([next(stream) for _ in range(population)], dtype=bool)
+            repair = PositiveDepthRepair()
+        algo = NSGA2(pop_size=population, sampling=sampling,
                      crossover=TwoPointCrossover(prob=.9),
                      mutation=BitflipMutation(prob=1.0, prob_var=.02),
-                     repair=DepthRepair(), eliminate_duplicates=True)
+                     repair=repair, eliminate_duplicates=True)
         algo.setup(Problem(n_var=blocks, n_obj=2, vtype=bool), seed=seed,
                    termination=("n_gen", budget + 1))
         while len(rows) < budget:
@@ -150,7 +172,7 @@ def search(evaluate, output, *, context, blocks, method, budget, seed, populatio
                 algo.tell(infills=candidates)
     elif method == "random":
         while len(rows) < budget:
-            mask = tuple(bool(rng.getrandbits(1)) for _ in range(blocks))
+            mask = next(stream) if balanced else tuple(bool(rng.getrandbits(1)) for _ in range(blocks))
             if mask.count(False) <= blocks//2:
                 before = len(rows)
                 score(mask)
