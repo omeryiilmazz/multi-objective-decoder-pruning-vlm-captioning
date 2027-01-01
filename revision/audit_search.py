@@ -22,6 +22,29 @@ def summarize(records, tokenizer):
                 distinct_nonempty=len({s for s in texts if s.strip()}))
 
 
+def score_counts(records, predictions, scores):
+    # Count Python integers, not NumPy Boolean scalars from per-image CIDEr.
+    counts = Counter()
+    for row, score in zip(records, scores, strict=True):
+        blank = not row["caption"].strip()
+        ptb_blank = not predictions[row["image_id"]][0].strip()
+        nonzero = abs(float(score)) > 1e-10
+        counts["nonzero_empty"] += int(blank and nonzero)
+        counts["ptb_empty"] += int(ptb_blank)
+        counts["ptb_only"] += int(ptb_blank and not blank)
+        counts["nonzero_ptb_empty"] += int(ptb_blank and nonzero)
+    return dict(counts)
+
+
+def suffix(ids, prefix, pad):
+    if not prefix or ids[:len(prefix)] != prefix:
+        raise ValueError("Unexpected BLIP-2 input prefix")
+    end = len(ids)
+    while end > len(prefix) and ids[end-1] == pad:
+        end -= 1
+    return ids[len(prefix):end]
+
+
 def main():
     from transformers import AutoProcessor
     from run_search import tokenize
@@ -39,7 +62,9 @@ def main():
     repo, rev = context["checkpoint"].split("@")
     if repo != "Salesforce/blip2-opt-2.7b":
         raise ValueError("Expected the BLIP-2 diagnostic")
-    tok = AutoProcessor.from_pretrained(repo, revision=rev, local_files_only=True, use_fast=False).tokenizer
+    processor = AutoProcessor.from_pretrained(repo, revision=rev, local_files_only=True, use_fast=False)
+    tok = processor.tokenizer
+    prefix = [tok.convert_tokens_to_ids("<image>")] * int(processor.num_query_tokens) + [tok.bos_token_id]
     path = args.root/"manifests/proxy.json"
     if hashlib.sha256(path.read_bytes()).hexdigest() != context["proxy_sha256"]:
         raise ValueError("Proxy manifest changed")
@@ -59,17 +84,22 @@ def main():
         score, each = Cider().compute_score(refs,preds)
         if not math.isclose(score,row["cider"],abs_tol=1e-8):
             raise ValueError(f"CIDEr mismatch at candidate {i}")
-        stats["nonzero_empty"] = sum(not r["caption"].strip() and abs(v)>1e-10
-                                     for r,v in zip(rec,each,strict=True))
-        stats["ptb_empty"] = sum(not vals[0].strip() for vals in preds.values())
+        stats.update(score_counts(rec, preds, each))
+        stats["generated_mismatch"] = 0
+        stats["special_only"] = 0
         for r in rec:
             txt = r["caption"]
+            generated = suffix(r["tokens"], prefix, tok.pad_token_id)
+            cleaned = tok.decode(generated, skip_special_tokens=True).strip()
+            stats["generated_mismatch"] += int(cleaned != txt)
             if not txt.strip():
-                prefixes[tuple(r["tokens"][:6])] += 1
-            label = "empty" if not txt.strip() else "replacement" if "\ufffd" in txt else None
+                prefixes[tuple(generated[:6])] += 1
+                stats["special_only"] += int(set(generated) <= set(tok.all_special_ids))
+            label = ("empty" if not txt.strip() else "replacement" if "\ufffd" in txt
+                     else "ptb_only" if not preds[r["image_id"]][0].strip() else None)
             if label and label not in examples:
-                examples[label] = dict(candidate=i,image_id=r["image_id"],tokens=r["tokens"],
-                                       raw=tok.decode(r["tokens"],skip_special_tokens=False)[:180])
+                examples[label] = dict(candidate=i, image_id=r["image_id"], tokens=generated,
+                                       raw=tok.decode(generated,skip_special_tokens=False)[:120])
         report.append(dict(index=i,mask=mask,removed=mask.count("0"),on_front=mask in front,
                            cider=row["cider"],**stats))
     print("Removed | masks | empty/total | masks with blanks | U+FFFD captions")
@@ -79,12 +109,19 @@ def main():
               sum(r["empty"]>0 for r in group),sum(r["replacement"] for r in group),sep=" | ")
     print("Mask totals:",len(report),"fully blank:",sum(r["empty"]==len(images) for r in report))
     print("Front masks:",len(front),"with blanks:",sum(r["on_front"] and r["empty"]>0 for r in report))
-    for key in ("empty","special_only","ptb_empty","replacement","mismatch","nonzero_empty"):
+    for key in ("empty","special_only","ptb_empty","replacement","mismatch","generated_mismatch","nonzero_empty","ptb_only","nonzero_ptb_empty"):
         print(key,sum(r[key] for r in report))
-    print("Common blank token prefixes:",prefixes.most_common(3))
+    for r in report:
+        if r["on_front"]:
+            print("FRONT", r["index"], "removed", r["removed"], "CIDEr", round(r["cider"],5),
+                  "empty", r["empty"], "PTB empty", r["ptb_empty"], "replacement", r["replacement"])
+    print("Blank generated prefixes:",prefixes.most_common(5))
     print("Examples:",json.dumps(examples,ensure_ascii=True))
     target = args.folder/"caption_audit.json"
-    target.write_text(json.dumps(dict(identity=archive["identity"],masks=report,examples=examples),indent=2))
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps(dict(identity=archive["identity"],masks=report,examples=examples,
+                                    blank_prefixes=prefixes.most_common()),indent=2,allow_nan=False))
+    temp.replace(target)
     print("All candidate CIDEr scores reproduced. Report:",target)
 
 
