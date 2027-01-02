@@ -179,10 +179,19 @@ def execute(args):
     if path.exists():
         require(read(path)==plan,"Protocol changed. Do not mix runs.")
     print("CHECK PASSED | 56 jobs | 14650 evaluations | 2930000 captions",flush=True)
+    # Preserve the original protocol and replay identity. Version the extension
+    # separately since the original decoder had no result for these sequences.
+    policy = dict(model="instructblip", on_unassigned_piece="empty_keep_raw_ids",
+                  worker_sha256=sha(BASE/"instruct_worker.py"))
+    extension = OUT/"decode_policy.json"
+    if extension.exists():
+        require(read(extension)==policy, "Decode policy changed")
     if args.action=="check":
         return
     if not path.exists():
         save(path,plan)
+    if not extension.exists():
+        save(extension,policy)
     for i,j in enumerate(jobs(),1):
         name,group,method,seed,budget = j
         if args.action=="first" and i>1:
@@ -195,7 +204,21 @@ def execute(args):
         manifest = ROOT/"manifests"/(group+".json")
         if (folder/"evaluations.json").exists():
             verify_saved(folder,j,manifest)
-        cmd = [sys.executable,"-u",str(BASE/"run_search.py"),"--model",name,"--group",group,
+        worker = BASE/"run_search.py"
+        if name=="instructblip":
+            worker = BASE/"instruct_worker.py"
+            require(sha(worker)==policy["worker_sha256"], "Worker changed")
+            folder.mkdir(parents=True,exist_ok=True)
+            marker = folder/"decode_policy.json"
+            if marker.exists():
+                require(read(marker)["policy"]==policy, "Job decode policy changed")
+            else:
+                archive = folder/"evaluations.json"
+                prior = read(archive)["rows"] if archive.exists() else []
+                save(marker,dict(policy=policy, prior_count=len(prior),
+                                 prior_sha256=sha(archive) if archive.exists() else None))
+            print("DECODE POLICY",read(marker),flush=True)
+        cmd = [sys.executable,"-u",str(worker),"--model",name,"--group",group,
                "--pilot",plan["pilots"][name],"--out",str(folder),"--root",str(ROOT),
                "--batch","16","--method",method,"--seed",str(seed),"--budget",str(budget)]
         if method!="sensitivity":
